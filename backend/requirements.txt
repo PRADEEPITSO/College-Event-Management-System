@@ -4,3 +4,5 @@ Flask-Bcrypt==1.0.1
 mysql-connector-python==9.1.0
 python-dotenv==1.0.1
 PyJWT==2.10.1
+certifi
+gunicorn

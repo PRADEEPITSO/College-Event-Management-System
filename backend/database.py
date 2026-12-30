@@ -1,14 +1,15 @@
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
+import certifi
 import mysql.connector
 
 from config import Config
 
 
 def get_connection():
-    """Open a new MySQL connection with dictionary cursors."""
-    return mysql.connector.connect(
+    """Open a new MySQL connection (SSL for TiDB Cloud)."""
+    options = dict(
         host=Config.DB_HOST,
         port=Config.DB_PORT,
         user=Config.DB_USER,
@@ -17,6 +18,14 @@ def get_connection():
         charset=Config.DB_CHARSET,
         autocommit=False,
     )
+    # Local MySQL does not need these; TiDB Cloud requires SSL
+    if Config.DB_HOST not in ('localhost', '127.0.0.1'):
+        options.update(
+            ssl_ca=certifi.where(),
+            ssl_verify_cert=True,
+            ssl_verify_identity=True,
+        )
+    return mysql.connector.connect(**options)
 
 
 @contextmanager
