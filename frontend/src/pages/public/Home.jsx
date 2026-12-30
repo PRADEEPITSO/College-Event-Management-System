@@ -4,6 +4,7 @@ import { CalendarDays, MapPin, ArrowRight, Search, Tags, ShieldCheck, Users } fr
 import api from '../../services/api';
 import Loading from '../../components/Loading';
 import { formatDate, truncate } from '../../utils/format';
+import heroCampus from '../../assets/8201a30c0d9ede71c506413a40ebeb84.jpg';
 
 export default function Home() {
   const [events, setEvents] = useState([]);
@@ -18,44 +19,23 @@ export default function Home() {
 
   return (
     <div>
-      <section className="page-header">
-        <div className="container-narrow row align-items-center g-4">
-          <div className="col-lg-7">
-            <span className="badge mb-3 px-3 py-2" style={{ background: 'rgba(122,184,255,0.18)', color: '#b7dbff', fontWeight: 600 }}>
-              College Event Management System
-            </span>
-            <h1 style={{ fontSize: 'clamp(2rem, 4vw, 3rem)', lineHeight: 1.15 }}>
-              Discover events. Register in seconds.
-            </h1>
-            <p className="mt-3 mb-4" style={{ maxWidth: 560, fontSize: '1.08rem' }}>
+      <section className="home-hero">
+        <div className="home-hero__photo" style={{ backgroundImage: `url(${heroCampus})` }} aria-hidden="true" />
+        <div className="container-narrow home-hero__inner">
+          <div className="home-hero__content">
+            <span className="home-hero__badge">College Event Management System</span>
+            <h1>Discover events.<br />Register in seconds.</h1>
+            <p>
               A single place for students to explore technical, cultural and sports events on campus,
               and for administrators to manage every detail with clarity.
             </p>
-            <div className="d-flex flex-wrap gap-2">
-              <Link to="/events" className="btn btn-light fw-semibold px-4 py-2 rounded-3 d-inline-flex align-items-center gap-2" style={{ color: 'var(--navy)' }}>
+            <div className="d-flex flex-wrap gap-3">
+              <Link to="/events" className="btn btn-light d-inline-flex align-items-center gap-2">
                 Browse Events <ArrowRight size={17} />
               </Link>
-              <Link to="/student/register" className="btn btn-outline-light px-4 py-2 rounded-3 fw-semibold">
+              <Link to="/student/register" className="btn btn-outline-light">
                 Student Registration
               </Link>
-            </div>
-          </div>
-          <div className="col-lg-5 d-none d-lg-block">
-            <div className="p-4 rounded-4" style={{ background: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.16)' }}>
-              <div className="d-flex align-items-center gap-3 mb-3">
-                <div className="rounded-3 d-flex align-items-center justify-content-center" style={{ width: 48, height: 48, background: 'rgba(122,184,255,0.22)', color: '#b7dbff' }}>
-                  <CalendarDays size={24} />
-                </div>
-                <div>
-                  <div className="fw-bold">All campus events</div>
-                  <div className="small text-white-50">Technical · Cultural · Sports · Workshops</div>
-                </div>
-              </div>
-              <div className="row g-3 mt-1 text-center">
-                <div className="col-4"><div className="fw-bold fs-4">100%</div><div className="small text-white-50">Online</div></div>
-                <div className="col-4"><div className="fw-bold fs-4">2</div><div className="small text-white-50">User Roles</div></div>
-                <div className="col-4"><div className="fw-bold fs-4">24/7</div><div className="small text-white-50">Access</div></div>
-              </div>
             </div>
           </div>
         </div>
