@@ -34,7 +34,24 @@ def check(name, response, expected_status):
 
 
 def cleanup():
+    for sid in created['student_ids']:
+        execute_query(
+            'DELETE att FROM attendance att '
+            'JOIN registrations r ON r.registration_id = att.registration_id '
+            'WHERE r.student_id = %s',
+            (sid,),
+        )
+        execute_query('DELETE FROM event_feedback WHERE student_id = %s', (sid,))
+        execute_query('DELETE FROM registrations WHERE student_id = %s', (sid,))
     for eid in created['event_ids']:
+        execute_query(
+            'DELETE att FROM attendance att '
+            'JOIN registrations r ON r.registration_id = att.registration_id '
+            'WHERE r.event_id = %s',
+            (eid,),
+        )
+        execute_query('DELETE FROM event_feedback WHERE event_id = %s', (eid,))
+        execute_query('DELETE FROM registrations WHERE event_id = %s', (eid,))
         execute_query('DELETE FROM events WHERE event_id = %s', (eid,))
     for sid in created['student_ids']:
         execute_query('DELETE FROM students WHERE student_id = %s', (sid,))
@@ -176,6 +193,8 @@ def run():
         check('Admin delete registration', client.delete(f'/api/admin/registrations/{rid}', headers=ah), 200)
         check('Admin update profile', client.put('/api/admin/profile', headers=ah, json={'full_name': 'System Administrator'}), 200)
         check('Admin delete event', client.delete(f'/api/admin/events/{eid}', headers=ah), 200)
+        if expired_id:
+            check('Admin delete expired-deadline event', client.delete(f'/api/admin/events/{expired_id}', headers=ah), 200)
         check('Admin delete student', client.delete(f'/api/admin/students/{reg["user"]["id"]}', headers=ah), 200)
         check('Admin delete category', client.delete(f'/api/admin/categories/{cid}', headers=ah), 200)
         created['event_ids'].clear()

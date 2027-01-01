@@ -7,7 +7,7 @@ from database import execute_query, fetch_all, fetch_one, paginate, transaction
 from middleware.auth import require_role
 from middleware.errors import APIError
 from middleware.validators import (
-    clean_string, json_body, parse_int, require_fields, valid_phone,
+    clean_string, json_body, parse_int, pagination_args, require_fields, valid_phone,
 )
 from models.constants import REGISTRATION_SELECT, STUDENT_SELECT
 
@@ -26,7 +26,7 @@ def update_profile():
     if not existing:
         raise APIError('Student not found.', 404)
 
-    full_name = clean_string(data.get('full_name', existing['full_name']), 'full_name', 2, 120)
+    full_name = clean_string(data.get('full_name', existing['student_name']), 'full_name', 2, 120)
     phone = valid_phone(data['phone']) if 'phone' in data else existing['phone']
     department_id = parse_int(data.get('department_id', existing['department_id']), 'department_id', 1)
     year_value = data.get('year_of_study', existing['year_of_study'])
@@ -43,7 +43,7 @@ def update_profile():
         password_hash = bcrypt.generate_password_hash(valid_password(data.get('new_password') or data['password'])).decode('utf-8')
 
     execute_query(
-        'UPDATE students SET full_name = %s, phone = %s, department_id = %s, year_of_study = %s, password_hash = %s '
+        'UPDATE students SET student_name = %s, phone = %s, department_id = %s, year_of_study = %s, password_hash = %s '
         'WHERE student_id = %s',
         (full_name, phone, department_id, year_of_study, password_hash, student_id),
     )
@@ -59,7 +59,7 @@ def my_registrations():
     params = [student_id]
     if status in ('confirmed', 'cancelled'):
         where.append('r.status = %s')
-        params.append(status)
+        params.append('Registered' if status == 'confirmed' else 'Cancelled')
     clause = ' AND '.join(where)
     total = fetch_one(f'SELECT COUNT(*) AS total FROM registrations r WHERE {clause}', tuple(params))['total']
     rows = fetch_all(
@@ -80,7 +80,7 @@ def register_for_event(event_id: int):
         event = cur.fetchone()
         if not event:
             raise APIError('Event not found.', 404)
-        if not event['is_published']:
+        if event['status'] != 'Published':
             raise APIError('This event is not published and cannot be registered for.', 403)
         if now > event['registration_deadline']:
             raise APIError('Registration deadline has passed for this event.', 400)
@@ -90,11 +90,11 @@ def register_for_event(event_id: int):
             (student_id, event_id),
         )
         existing = cur.fetchone()
-        if existing and existing['status'] == 'confirmed':
+        if existing and existing['status'] == 'Registered':
             raise APIError('You are already registered for this event.', 409)
 
         cur.execute(
-            "SELECT COUNT(*) AS total FROM registrations WHERE event_id = %s AND status = 'confirmed'",
+            "SELECT COUNT(*) AS total FROM registrations WHERE event_id = %s AND status = 'Registered'",
             (event_id,),
         )
         confirmed = cur.fetchone()['total']
@@ -103,14 +103,14 @@ def register_for_event(event_id: int):
 
         if existing:
             cur.execute(
-                "UPDATE registrations SET status = 'confirmed', registered_at = NOW() WHERE registration_id = %s",
+                "UPDATE registrations SET status = 'Registered', registered_at = NOW() WHERE registration_id = %s",
                 (existing['registration_id'],),
             )
             registration_id = existing['registration_id']
             message = 'Registration confirmed successfully.'
         else:
             cur.execute(
-                "INSERT INTO registrations (student_id, event_id, status) VALUES (%s, %s, 'confirmed')",
+                "INSERT INTO registrations (student_id, event_id, status) VALUES (%s, %s, 'Registered')",
                 (student_id, event_id),
             )
             registration_id = cur.lastrowid
@@ -134,11 +134,14 @@ def cancel_registration(registration_id: int):
         row = cur.fetchone()
         if not row:
             raise APIError('Registration not found.', 404)
-        if row['status'] == 'cancelled':
+        if row['status'] == 'Cancelled':
             raise APIError('This registration is already cancelled.', 400)
-        if datetime.now() > row['event_date']:
+        event_date = row['event_date']
+        if hasattr(event_date, 'date'):
+            event_date = event_date.date()
+        if datetime.now().date() > event_date:
             raise APIError('Cannot cancel registration after the event has started.', 400)
-        cur.execute("UPDATE registrations SET status = 'cancelled' WHERE registration_id = %s", (registration_id,))
+        cur.execute("UPDATE registrations SET status = 'Cancelled' WHERE registration_id = %s", (registration_id,))
     return {'message': 'Registration cancelled successfully.'}, 200
 
 
@@ -151,21 +154,24 @@ def submit_feedback(event_id: int):
     student_id = g.current_user['id']
 
     reg = fetch_one(
-        "SELECT * FROM registrations WHERE student_id = %s AND event_id = %s AND status = 'confirmed'",
+        "SELECT * FROM registrations WHERE student_id = %s AND event_id = %s AND status = 'Registered'",
         (student_id, event_id),
     )
     if not reg:
         raise APIError('Only confirmed registrants can submit feedback.', 403)
 
-    existing = fetch_one('SELECT feedback_id FROM event_feedback WHERE registration_id = %s', (reg['registration_id'],))
+    existing = fetch_one(
+        'SELECT feedback_id FROM event_feedback WHERE student_id = %s AND event_id = %s',
+        (student_id, event_id),
+    )
     if existing:
         execute_query(
-            'UPDATE event_feedback SET rating = %s, comment = %s WHERE feedback_id = %s',
+            'UPDATE event_feedback SET rating = %s, comments = %s WHERE feedback_id = %s',
             (rating, comment, existing['feedback_id']),
         )
         return {'message': 'Feedback updated successfully.'}, 200
     execute_query(
-        'INSERT INTO event_feedback (registration_id, event_id, student_id, rating, comment) VALUES (%s, %s, %s, %s, %s)',
-        (reg['registration_id'], event_id, student_id, rating, comment),
+        'INSERT INTO event_feedback (student_id, event_id, rating, comments) VALUES (%s, %s, %s, %s)',
+        (student_id, event_id, rating, comment),
     )
     return {'message': 'Feedback submitted successfully.'}, 201

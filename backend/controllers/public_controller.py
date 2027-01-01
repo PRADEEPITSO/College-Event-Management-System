@@ -19,15 +19,15 @@ def _decorate(events):
 
 
 def list_departments():
-    rows = fetch_all('SELECT department_id, name, code FROM departments ORDER BY name')
+    rows = fetch_all('SELECT department_id, department_name AS name, department_name AS code FROM departments ORDER BY department_name')
     return {'departments': rows}, 200
 
 
 def list_categories():
     rows = fetch_all(
-        'SELECT c.category_id, c.name, c.description, c.created_at, '
-        '(SELECT COUNT(*) FROM events e WHERE e.category_id = c.category_id AND e.is_published = 1) AS event_count '
-        'FROM categories c ORDER BY c.name'
+        'SELECT c.category_id, c.category_name AS name, c.description, c.created_at, '
+        "(SELECT COUNT(*) FROM events e WHERE e.category_id = c.category_id AND e.status = 'Published') AS event_count "
+        'FROM categories c ORDER BY c.category_name'
     )
     return {'categories': rows}, 200
 
@@ -38,10 +38,10 @@ def list_events():
     category_id = optional_int_arg('category_id')
     upcoming_only = (request.args.get('upcoming') or '').lower() in ('true', '1', 'yes')
 
-    clauses = ['e.is_published = 1']
+    clauses = ["e.status = 'Published'"]
     params = []
     if search:
-        clauses.append('(e.title LIKE %s OR e.description LIKE %s OR e.venue LIKE %s OR c.name LIKE %s)')
+        clauses.append('(e.event_title LIKE %s OR e.description LIKE %s OR e.venue LIKE %s OR c.category_name LIKE %s)')
         like = f'%{search}%'
         params.extend([like, like, like, like])
     if category_id:
@@ -62,7 +62,7 @@ def list_events():
 
 
 def get_event(event_id: int):
-    row = fetch_one(f'{EVENT_SELECT} WHERE e.event_id = %s AND e.is_published = 1', (event_id,))
+    row = fetch_one(f"{EVENT_SELECT} WHERE e.event_id = %s AND e.status = 'Published'", (event_id,))
     if not row:
         raise APIError('Event not found or not published.', 404)
     return {'event': _decorate([row])[0]}, 200

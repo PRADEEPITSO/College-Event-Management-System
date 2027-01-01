@@ -25,15 +25,15 @@ def dashboard_stats():
 
     total_students = count('SELECT COUNT(*) AS total FROM students')
     total_events = count('SELECT COUNT(*) AS total FROM events')
-    published_events = count('SELECT COUNT(*) AS total FROM events WHERE is_published = 1')
+    published_events = count("SELECT COUNT(*) AS total FROM events WHERE status = 'Published'")
     total_categories = count('SELECT COUNT(*) AS total FROM categories')
-    total_registrations = count("SELECT COUNT(*) AS total FROM registrations WHERE status = 'confirmed'")
-    total_attendance = count("SELECT COUNT(*) AS total FROM attendance WHERE status = 'present'")
-    present_marked = count("SELECT COUNT(*) AS total FROM attendance WHERE status IN ('present', 'absent')")
+    total_registrations = count("SELECT COUNT(*) AS total FROM registrations WHERE status = 'Registered'")
+    total_attendance = count("SELECT COUNT(*) AS total FROM attendance WHERE attendance_status = 'Present'")
+    present_marked = count("SELECT COUNT(*) AS total FROM attendance")
     attendance_rate = round((total_attendance / present_marked * 100), 1) if present_marked else 0.0
 
     upcoming_events = fetch_all(
-        f'{EVENT_SELECT} WHERE e.is_published = 1 AND e.event_date >= NOW() ORDER BY e.event_date ASC LIMIT 5'
+        f"{EVENT_SELECT} WHERE e.status = 'Published' AND e.event_date >= NOW() ORDER BY e.event_date ASC LIMIT 5"
     )
     for ev in upcoming_events:
         ev['is_published'] = bool(ev['is_published'])
@@ -43,10 +43,10 @@ def dashboard_stats():
         f'{REGISTRATION_SELECT} ORDER BY r.registered_at DESC LIMIT 5'
     )
     registrations_by_category = fetch_all(
-        "SELECT c.name AS category, COUNT(r.registration_id) AS total "
+        "SELECT c.category_name AS category, COUNT(r.registration_id) AS total "
         "FROM registrations r JOIN events e ON e.event_id = r.event_id "
         "JOIN categories c ON c.category_id = e.category_id "
-        "WHERE r.status = 'confirmed' GROUP BY c.category_id, c.name ORDER BY total DESC"
+        "WHERE r.status = 'Registered' GROUP BY c.category_id, c.category_name ORDER BY total DESC"
     )
     return {
         'stats': {
@@ -77,7 +77,7 @@ def list_students():
     department_id = _optional_arg('department_id')
     where, params = [], []
     if search:
-        where.append('(s.full_name LIKE %s OR s.email LIKE %s OR s.roll_number LIKE %s)')
+        where.append('(s.student_name LIKE %s OR s.email LIKE %s OR s.roll_number LIKE %s)')
         like = f'%{search}%'
         params.extend([like, like, like])
     if department_id:
@@ -101,7 +101,7 @@ def get_student(student_id: int):
 
 
 def _validate_student_fields(data: dict, existing: dict | None = None) -> dict:
-    full_name = clean_string(data.get('full_name', existing['full_name'] if existing else None), 'full_name', 2, 120)
+    full_name = clean_string(data.get('full_name', existing['student_name'] if existing else None), 'full_name', 2, 120)
     email = valid_email(data.get('email', existing['email'] if existing else None))
     roll_number = valid_roll_number(data.get('roll_number', existing['roll_number'] if existing else None))
     phone = valid_phone(data['phone']) if 'phone' in data else (existing['phone'] if existing else None)
@@ -134,7 +134,7 @@ def _validate_student_fields(data: dict, existing: dict | None = None) -> dict:
 def create_student():
     fields = _validate_student_fields(json_body())
     student_id = execute_query(
-        'INSERT INTO students (full_name, email, roll_number, password_hash, phone, department_id, year_of_study) '
+        'INSERT INTO students (student_name, email, roll_number, password_hash, phone, department_id, year_of_study) '
         'VALUES (%s, %s, %s, %s, %s, %s, %s)',
         (fields['full_name'], fields['email'], fields['roll_number'], fields['password_hash'],
          fields['phone'], fields['department_id'], fields['year_of_study']),
@@ -150,14 +150,14 @@ def update_student(student_id: int):
     fields = _validate_student_fields(json_body(), existing)
     if 'password_hash' in fields:
         execute_query(
-            'UPDATE students SET full_name=%s, email=%s, roll_number=%s, phone=%s, department_id=%s, '
+            'UPDATE students SET student_name=%s, email=%s, roll_number=%s, phone=%s, department_id=%s, '
             'year_of_study=%s, password_hash=%s WHERE student_id=%s',
             (fields['full_name'], fields['email'], fields['roll_number'], fields['phone'],
              fields['department_id'], fields['year_of_study'], fields['password_hash'], student_id),
         )
     else:
         execute_query(
-            'UPDATE students SET full_name=%s, email=%s, roll_number=%s, phone=%s, department_id=%s, '
+            'UPDATE students SET student_name=%s, email=%s, roll_number=%s, phone=%s, department_id=%s, '
             'year_of_study=%s WHERE student_id=%s',
             (fields['full_name'], fields['email'], fields['roll_number'], fields['phone'],
              fields['department_id'], fields['year_of_study'], student_id),
@@ -169,6 +169,14 @@ def update_student(student_id: int):
 def delete_student(student_id: int):
     if not fetch_one('SELECT 1 FROM students WHERE student_id = %s', (student_id,)):
         raise APIError('Student not found.', 404)
+    execute_query(
+        'DELETE att FROM attendance att '
+        'JOIN registrations r ON r.registration_id = att.registration_id '
+        'WHERE r.student_id = %s',
+        (student_id,),
+    )
+    execute_query('DELETE FROM event_feedback WHERE student_id = %s', (student_id,))
+    execute_query('DELETE FROM registrations WHERE student_id = %s', (student_id,))
     execute_query('DELETE FROM students WHERE student_id = %s', (student_id,))
     return {'message': 'Student deleted successfully.'}, 200
 
@@ -178,12 +186,14 @@ def delete_student(student_id: int):
 # ---------------------------------------------------------------------------
 
 def _validate_event_fields(data: dict, existing: dict | None = None) -> dict:
-    title = clean_string(data.get('title', existing['title'] if existing else None), 'title', 3, 200)
+    existing_title = existing['event_title'] if existing else None
+    title = clean_string(data.get('title', existing_title), 'title', 3, 200)
     description = clean_string(data.get('description', existing['description'] if existing else None), 'description', 10, 5000)
     venue = clean_string(data.get('venue', existing['venue'] if existing else None), 'venue', 2, 200)
     category_id = parse_int(data.get('category_id', existing['category_id'] if existing else None), 'category_id', 1)
     capacity = parse_int(data.get('capacity', existing['capacity'] if existing else None), 'capacity', 1, 100000)
-    is_published = parse_bool(data.get('is_published', bool(existing['is_published']) if existing else False), 'is_published')
+    existing_published = existing['status'] == 'Published' if existing else False
+    is_published = parse_bool(data.get('is_published', existing_published), 'is_published')
 
     event_date = parse_datetime(data['event_date'], 'event_date') if 'event_date' in data else existing['event_date']
     deadline = parse_datetime(data['registration_deadline'], 'registration_deadline') if 'registration_deadline' in data else existing['registration_deadline']
@@ -197,11 +207,11 @@ def _validate_event_fields(data: dict, existing: dict | None = None) -> dict:
         raise APIError('Selected category does not exist.', 400)
 
     if existing:
-        confirmed = fetch_one("SELECT COUNT(*) AS total FROM registrations WHERE event_id = %s AND status = 'confirmed'", (existing['event_id'],))['total']
+        confirmed = fetch_one("SELECT COUNT(*) AS total FROM registrations WHERE event_id = %s AND status = 'Registered'", (existing['event_id'],))['total']
         if capacity < confirmed:
             raise APIError(f'Capacity cannot be lower than {confirmed} confirmed registrations.', 400)
 
-    image_url = data.get('image_url', existing['image_url'] if existing else None)
+    image_url = data.get('image_url', None)
     if image_url is not None and image_url != '':
         image_url = clean_string(image_url, 'image_url', 3, 500)
 
@@ -222,16 +232,16 @@ def list_events():
     published_raw = (request.args.get('published') or '').lower()
     where, params = [], []
     if search:
-        where.append('(e.title LIKE %s OR e.description LIKE %s OR e.venue LIKE %s)')
+        where.append('(e.event_title LIKE %s OR e.description LIKE %s OR e.venue LIKE %s)')
         like = f'%{search}%'
         params.extend([like, like, like])
     if category_id:
         where.append('e.category_id = %s')
         params.append(category_id)
     if published_raw in ('true', '1'):
-        where.append('e.is_published = 1')
+        where.append("e.status = 'Published'")
     elif published_raw in ('false', '0'):
-        where.append('e.is_published = 0')
+        where.append("e.status != 'Published'")
     clause = (' WHERE ' + ' AND '.join(where)) if where else ''
     total = fetch_one(f'SELECT COUNT(*) AS total FROM events e{clause}', tuple(params))['total']
     rows = fetch_all(f'{EVENT_SELECT}{clause} ORDER BY e.event_date DESC LIMIT %s OFFSET %s', tuple(params + [limit, offset]))
@@ -255,11 +265,11 @@ def get_event(event_id: int):
 def create_event():
     fields = _validate_event_fields(json_body())
     event_id = execute_query(
-        'INSERT INTO events (title, description, category_id, venue, event_date, registration_deadline, '
-        'capacity, is_published, image_url, created_by) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',
+        'INSERT INTO events (event_title, description, category_id, venue, event_date, registration_deadline, '
+        'capacity, status, admin_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)',
         (fields['title'], fields['description'], fields['category_id'], fields['venue'],
          fields['event_date'], fields['registration_deadline'], fields['capacity'],
-         fields['is_published'], fields['image_url'], g.current_user['id']),
+         'Published' if fields['is_published'] else 'Draft', g.current_user['id']),
     )
     return {'message': 'Event created successfully', 'event': fetch_one(f'{EVENT_SELECT} WHERE e.event_id = %s', (event_id,))}, 201
 
@@ -271,11 +281,11 @@ def update_event(event_id: int):
         raise APIError('Event not found.', 404)
     fields = _validate_event_fields(json_body(), existing)
     execute_query(
-        'UPDATE events SET title=%s, description=%s, category_id=%s, venue=%s, event_date=%s, '
-        'registration_deadline=%s, capacity=%s, is_published=%s, image_url=%s WHERE event_id=%s',
+        'UPDATE events SET event_title=%s, description=%s, category_id=%s, venue=%s, event_date=%s, '
+        'registration_deadline=%s, capacity=%s, status=%s WHERE event_id=%s',
         (fields['title'], fields['description'], fields['category_id'], fields['venue'],
          fields['event_date'], fields['registration_deadline'], fields['capacity'],
-         fields['is_published'], fields['image_url'], event_id),
+         'Published' if fields['is_published'] else 'Draft', event_id),
     )
     return {'message': 'Event updated successfully', 'event': fetch_one(f'{EVENT_SELECT} WHERE e.event_id = %s', (event_id,))}, 200
 
@@ -284,6 +294,14 @@ def update_event(event_id: int):
 def delete_event(event_id: int):
     if not fetch_one('SELECT 1 FROM events WHERE event_id = %s', (event_id,)):
         raise APIError('Event not found.', 404)
+    execute_query(
+        'DELETE att FROM attendance att '
+        'JOIN registrations r ON r.registration_id = att.registration_id '
+        'WHERE r.event_id = %s',
+        (event_id,),
+    )
+    execute_query('DELETE FROM event_feedback WHERE event_id = %s', (event_id,))
+    execute_query('DELETE FROM registrations WHERE event_id = %s', (event_id,))
     execute_query('DELETE FROM events WHERE event_id = %s', (event_id,))
     return {'message': 'Event deleted successfully.'}, 200
 
@@ -296,7 +314,10 @@ def toggle_publish(event_id: int):
     data = json_body()
     require_fields(data, 'is_published')
     is_published = int(parse_bool(data['is_published'], 'is_published'))
-    execute_query('UPDATE events SET is_published = %s WHERE event_id = %s', (is_published, event_id))
+    execute_query(
+        'UPDATE events SET status = %s WHERE event_id = %s',
+        ('Published' if is_published else 'Draft', event_id),
+    )
     return {'message': 'Event published successfully.' if is_published else 'Event unpublished successfully.'}, 200
 
 
@@ -307,9 +328,9 @@ def toggle_publish(event_id: int):
 @require_role('admin')
 def list_categories():
     rows = fetch_all(
-        'SELECT c.category_id, c.name, c.description, c.created_at, '
+        'SELECT c.category_id, c.category_name AS name, c.description, c.created_at, '
         '(SELECT COUNT(*) FROM events e WHERE e.category_id = c.category_id) AS event_count '
-        'FROM categories c ORDER BY c.name'
+        'FROM categories c ORDER BY c.category_name'
     )
     return {'categories': rows}, 200
 
@@ -320,10 +341,11 @@ def create_category():
     require_fields(data, 'name')
     name = clean_string(data['name'], 'name', 2, 80)
     description = clean_string(data['description'], 'description', 0, 500) if data.get('description') else None
-    if fetch_one('SELECT 1 FROM categories WHERE name = %s', (name,)):
+    if fetch_one('SELECT 1 FROM categories WHERE category_name = %s', (name,)):
         raise APIError('Category with this name already exists.', 409)
-    category_id = execute_query('INSERT INTO categories (name, description) VALUES (%s, %s)', (name, description))
-    return {'message': 'Category created successfully', 'category': fetch_one('SELECT * FROM categories WHERE category_id = %s', (category_id,))}, 201
+    category_id = execute_query('INSERT INTO categories (category_name, description) VALUES (%s, %s)', (name, description))
+    row = fetch_one('SELECT category_id, category_name AS name, description, created_at FROM categories WHERE category_id = %s', (category_id,))
+    return {'message': 'Category created successfully', 'category': row}, 201
 
 
 @require_role('admin')
@@ -332,13 +354,14 @@ def update_category(category_id: int):
     if not existing:
         raise APIError('Category not found.', 404)
     data = json_body()
-    name = clean_string(data.get('name', existing['name']), 'name', 2, 80)
+    name = clean_string(data.get('name', existing['category_name']), 'name', 2, 80)
     description = clean_string(data['description'], 'description', 0, 500) if 'description' in data else existing['description']
-    dup = fetch_one('SELECT category_id FROM categories WHERE name = %s', (name,))
+    dup = fetch_one('SELECT category_id FROM categories WHERE category_name = %s', (name,))
     if dup and dup['category_id'] != category_id:
         raise APIError('Category with this name already exists.', 409)
-    execute_query('UPDATE categories SET name = %s, description = %s WHERE category_id = %s', (name, description or None, category_id))
-    return {'message': 'Category updated successfully', 'category': fetch_one('SELECT * FROM categories WHERE category_id = %s', (category_id,))}, 200
+    execute_query('UPDATE categories SET category_name = %s, description = %s WHERE category_id = %s', (name, description or None, category_id))
+    row = fetch_one('SELECT category_id, category_name AS name, description, created_at FROM categories WHERE category_id = %s', (category_id,))
+    return {'message': 'Category updated successfully', 'category': row}, 200
 
 
 @require_role('admin')

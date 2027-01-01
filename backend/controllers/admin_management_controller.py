@@ -27,12 +27,12 @@ def list_registrations():
     event_id = (request.args.get('event_id') or '').strip()
     where, params = [], []
     if search:
-        where.append('(s.full_name LIKE %s OR s.email LIKE %s OR s.roll_number LIKE %s OR e.title LIKE %s)')
+        where.append('(s.student_name LIKE %s OR s.email LIKE %s OR s.roll_number LIKE %s OR e.event_title LIKE %s)')
         like = f'%{search}%'
         params.extend([like, like, like, like])
     if status in ('confirmed', 'cancelled'):
         where.append('r.status = %s')
-        params.append(status)
+        params.append('Registered' if status == 'confirmed' else 'Cancelled')
     if event_id.isdigit():
         where.append('r.event_id = %s')
         params.append(int(event_id))
@@ -62,13 +62,16 @@ def update_registration(registration_id: int):
         reg = cur.fetchone()
         if not reg:
             raise APIError('Registration not found.', 404)
-        if status == 'confirmed' and reg['status'] != 'confirmed':
+        if status == 'confirmed' and reg['status'] != 'Registered':
             cur.execute('SELECT * FROM events WHERE event_id = %s FOR UPDATE', (reg['event_id'],))
             event = cur.fetchone()
-            cur.execute("SELECT COUNT(*) AS total FROM registrations WHERE event_id = %s AND status = 'confirmed'", (reg['event_id'],))
+            cur.execute("SELECT COUNT(*) AS total FROM registrations WHERE event_id = %s AND status = 'Registered'", (reg['event_id'],))
             if cur.fetchone()['total'] >= event['capacity']:
                 raise APIError('Event capacity is full; cancel another registration first.', 400)
-        cur.execute('UPDATE registrations SET status = %s WHERE registration_id = %s', (status, registration_id))
+        cur.execute(
+            'UPDATE registrations SET status = %s WHERE registration_id = %s',
+            ('Registered' if status == 'confirmed' else 'Cancelled', registration_id),
+        )
     return {
         'message': 'Registration updated successfully.',
         'registration': fetch_one(f'{REGISTRATION_SELECT} WHERE r.registration_id = %s', (registration_id,)),
@@ -77,8 +80,17 @@ def update_registration(registration_id: int):
 
 @require_role('admin')
 def delete_registration(registration_id: int):
-    if not fetch_one('SELECT 1 FROM registrations WHERE registration_id = %s', (registration_id,)):
+    reg = fetch_one(
+        'SELECT student_id, event_id FROM registrations WHERE registration_id = %s',
+        (registration_id,),
+    )
+    if not reg:
         raise APIError('Registration not found.', 404)
+    execute_query('DELETE FROM attendance WHERE registration_id = %s', (registration_id,))
+    execute_query(
+        'DELETE FROM event_feedback WHERE student_id = %s AND event_id = %s',
+        (reg['student_id'], reg['event_id']),
+    )
     execute_query('DELETE FROM registrations WHERE registration_id = %s', (registration_id,))
     return {'message': 'Registration deleted successfully.'}, 200
 
@@ -93,18 +105,18 @@ def list_attendance():
     search = search_arg()
     event_id = (request.args.get('event_id') or '').strip()
     status = (request.args.get('status') or '').lower()
-    where = ["r.status = 'confirmed'"]
+    where = ["r.status = 'Registered'"]
     params = []
     if search:
-        where.append('(s.full_name LIKE %s OR s.roll_number LIKE %s OR e.title LIKE %s)')
+        where.append('(s.student_name LIKE %s OR s.roll_number LIKE %s OR e.event_title LIKE %s)')
         like = f'%{search}%'
         params.extend([like, like, like])
     if event_id.isdigit():
         where.append('r.event_id = %s')
         params.append(int(event_id))
     if status in ('present', 'absent'):
-        where.append('COALESCE(att.status, \'absent\') = %s')
-        params.append(status)
+        where.append('COALESCE(att.attendance_status, \'Absent\') = %s')
+        params.append('Present' if status == 'present' else 'Absent')
     clause = ' AND '.join(where)
     total = fetch_one(
         f'SELECT COUNT(*) AS total FROM registrations r '
@@ -113,7 +125,7 @@ def list_attendance():
         tuple(params),
     )['total']
     rows = fetch_all(
-        f'{REGISTRATION_SELECT} WHERE {clause} ORDER BY e.event_date DESC, s.full_name ASC LIMIT %s OFFSET %s',
+        f'{REGISTRATION_SELECT} WHERE {clause} ORDER BY e.event_date DESC, s.student_name ASC LIMIT %s OFFSET %s',
         tuple(params + [limit, offset]),
     )
     return paginate(rows, total, page, limit), 200
@@ -129,21 +141,21 @@ def mark_attendance():
     if status not in ('present', 'absent'):
         raise APIError('Attendance status must be present or absent.', 400)
 
-    reg = fetch_one("SELECT * FROM registrations WHERE registration_id = %s AND status = 'confirmed'", (registration_id,))
+    reg = fetch_one("SELECT * FROM registrations WHERE registration_id = %s AND status = 'Registered'", (registration_id,))
     if not reg:
         raise APIError('Confirmed registration not found.', 404)
     existing = fetch_one('SELECT attendance_id FROM attendance WHERE registration_id = %s', (registration_id,))
     if existing:
         execute_query(
-            'UPDATE attendance SET status = %s, marked_by = %s, marked_at = NOW() WHERE attendance_id = %s',
-            (status, g.current_user['id'], existing['attendance_id']),
+            'UPDATE attendance SET attendance_status = %s, marked_at = NOW() WHERE attendance_id = %s',
+            ('Present' if status == 'present' else 'Absent', existing['attendance_id']),
         )
         message = 'Attendance updated successfully.'
     else:
         execute_query(
-            'INSERT INTO attendance (registration_id, event_id, student_id, status, marked_by, marked_at) '
-            'VALUES (%s, %s, %s, %s, %s, NOW())',
-            (registration_id, reg['event_id'], reg['student_id'], status, g.current_user['id']),
+            'INSERT INTO attendance (registration_id, attendance_status, marked_at) '
+            'VALUES (%s, %s, NOW())',
+            (registration_id, 'Present' if status == 'present' else 'Absent'),
         )
         message = 'Attendance marked successfully.'
     return {'message': message}, 200
@@ -172,7 +184,7 @@ def bulk_mark_attendance():
             if status not in ('present', 'absent'):
                 raise APIError('Attendance status must be present or absent.', 400)
             cur.execute(
-                "SELECT * FROM registrations WHERE registration_id = %s AND event_id = %s AND status = 'confirmed'",
+                "SELECT * FROM registrations WHERE registration_id = %s AND event_id = %s AND status = 'Registered'",
                 (reg_id, event_id),
             )
             reg = cur.fetchone()
@@ -182,14 +194,14 @@ def bulk_mark_attendance():
             existing = cur.fetchone()
             if existing:
                 cur.execute(
-                    'UPDATE attendance SET status = %s, marked_by = %s, marked_at = NOW() WHERE attendance_id = %s',
-                    (status, admin_id, existing['attendance_id']),
+                    'UPDATE attendance SET attendance_status = %s, marked_at = NOW() WHERE attendance_id = %s',
+                    ('Present' if status == 'present' else 'Absent', existing['attendance_id']),
                 )
             else:
                 cur.execute(
-                    'INSERT INTO attendance (registration_id, event_id, student_id, status, marked_by, marked_at) '
-                    'VALUES (%s, %s, %s, %s, %s, NOW())',
-                    (reg_id, event_id, reg['student_id'], status, admin_id),
+                    'INSERT INTO attendance (registration_id, attendance_status, marked_at) '
+                    'VALUES (%s, %s, NOW())',
+                    (reg_id, 'Present' if status == 'present' else 'Absent'),
                 )
             updated += 1
     return {'message': f'Attendance saved for {updated} student(s).', 'updated': updated}, 200
@@ -215,23 +227,25 @@ def _csv_response(headers, rows, filename):
 @require_role('admin')
 def report_summary():
     by_category = fetch_all(
-        'SELECT c.name AS name, COUNT(DISTINCT e.event_id) AS events, '
+        'SELECT c.category_name AS name, COUNT(DISTINCT e.event_id) AS events, '
         'COUNT(r.registration_id) AS registrations '
         'FROM categories c LEFT JOIN events e ON e.category_id = c.category_id '
-        'LEFT JOIN registrations r ON r.event_id = e.event_id AND r.status = \'confirmed\' '
-        'GROUP BY c.category_id, c.name ORDER BY registrations DESC'
+        'LEFT JOIN registrations r ON r.event_id = e.event_id AND r.status = \'Registered\' '
+        'GROUP BY c.category_id, c.category_name ORDER BY registrations DESC'
     )
     by_department = fetch_all(
-        'SELECT d.name AS name, COUNT(DISTINCT s.student_id) AS students, '
+        'SELECT d.department_name AS name, COUNT(DISTINCT s.student_id) AS students, '
         'COUNT(r.registration_id) AS registrations '
         'FROM departments d LEFT JOIN students s ON s.department_id = d.department_id '
-        'LEFT JOIN registrations r ON r.student_id = s.student_id AND r.status = \'confirmed\' '
-        'GROUP BY d.department_id, d.name ORDER BY registrations DESC'
+        'LEFT JOIN registrations r ON r.student_id = s.student_id AND r.status = \'Registered\' '
+        'GROUP BY d.department_id, d.department_name ORDER BY registrations DESC'
     )
     by_event = fetch_all(
-        'SELECT e.event_id, e.title, e.event_date, e.capacity, e.is_published, c.name AS category, '
-        "(SELECT COUNT(*) FROM registrations r WHERE r.event_id = e.event_id AND r.status = 'confirmed') AS registrations, "
-        "(SELECT COUNT(*) FROM attendance a WHERE a.event_id = e.event_id AND a.status = 'present') AS present "
+        'SELECT e.event_id, e.event_title AS title, e.event_date, e.capacity, '
+        "CASE WHEN e.status = 'Published' THEN 1 ELSE 0 END AS is_published, c.category_name AS category, "
+        "(SELECT COUNT(*) FROM registrations r WHERE r.event_id = e.event_id AND r.status = 'Registered') AS registrations, "
+        "(SELECT COUNT(*) FROM attendance a JOIN registrations rr ON rr.registration_id = a.registration_id "
+        "WHERE rr.event_id = e.event_id AND a.attendance_status = 'Present') AS present "
         'FROM events e JOIN categories c ON c.category_id = e.category_id ORDER BY e.event_date DESC'
     )
     feedback = fetch_one(
@@ -239,7 +253,7 @@ def report_summary():
     )
     monthly = fetch_all(
         "SELECT DATE_FORMAT(registered_at, '%Y-%m') AS month, COUNT(*) AS total "
-        "FROM registrations WHERE status = 'confirmed' GROUP BY month ORDER BY month DESC LIMIT 12"
+        "FROM registrations WHERE status = 'Registered' GROUP BY month ORDER BY month DESC LIMIT 12"
     )
     return {
         'by_category': by_category,
@@ -261,7 +275,7 @@ def report_registrations_csv():
         params.append(int(event_id))
     if status in ('confirmed', 'cancelled'):
         where.append('r.status = %s')
-        params.append(status)
+        params.append('Registered' if status == 'confirmed' else 'Cancelled')
     clause = (' WHERE ' + ' AND '.join(where)) if where else ''
     rows = fetch_all(f'{REGISTRATION_SELECT}{clause} ORDER BY r.registered_at DESC', tuple(params))
     return _csv_response(
@@ -277,13 +291,13 @@ def report_registrations_csv():
 @require_role('admin')
 def report_attendance_csv():
     event_id = (request.args.get('event_id') or '').strip()
-    where = ["r.status = 'confirmed'"]
+    where = ["r.status = 'Registered'"]
     params = []
     if event_id.isdigit():
         where.append('r.event_id = %s')
         params.append(int(event_id))
     rows = fetch_all(
-        f'{REGISTRATION_SELECT} WHERE {" AND ".join(where)} ORDER BY e.event_date DESC, s.full_name',
+        f'{REGISTRATION_SELECT} WHERE {" AND ".join(where)} ORDER BY e.event_date DESC, s.student_name',
         tuple(params),
     )
     return _csv_response(
@@ -297,10 +311,11 @@ def report_attendance_csv():
 @require_role('admin')
 def report_events_csv():
     rows = fetch_all(
-        'SELECT e.event_id, e.title, c.name AS category, e.venue, e.event_date, e.registration_deadline, '
-        'e.capacity, e.is_published, '
-        "(SELECT COUNT(*) FROM registrations r WHERE r.event_id = e.event_id AND r.status = 'confirmed') AS registrations, "
-        "(SELECT COUNT(*) FROM attendance a WHERE a.event_id = e.event_id AND a.status = 'present') AS present "
+        'SELECT e.event_id, e.event_title AS title, c.category_name AS category, e.venue, e.event_date, e.registration_deadline, '
+        'e.capacity, CASE WHEN e.status = \'Published\' THEN 1 ELSE 0 END AS is_published, '
+        "(SELECT COUNT(*) FROM registrations r WHERE r.event_id = e.event_id AND r.status = 'Registered') AS registrations, "
+        "(SELECT COUNT(*) FROM attendance a JOIN registrations rr ON rr.registration_id = a.registration_id "
+        "WHERE rr.event_id = e.event_id AND a.attendance_status = 'Present') AS present "
         'FROM events e JOIN categories c ON c.category_id = e.category_id ORDER BY e.event_date DESC'
     )
     return _csv_response(

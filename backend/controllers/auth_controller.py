@@ -60,7 +60,7 @@ def student_login():
     email = valid_email(data['email'])
     password = data['password']
     row = fetch_one(
-        'SELECT s.*, d.name AS department_name FROM students s '
+        'SELECT s.*, s.student_name AS full_name, d.department_name AS department_name FROM students s '
         'JOIN departments d ON d.department_id = s.department_id WHERE s.email = %s',
         (email,),
     )
@@ -95,7 +95,7 @@ def student_register():
         raise APIError('An account with this roll number already exists.', 409)
 
     student_id = execute_query(
-        'INSERT INTO students (full_name, email, roll_number, password_hash, phone, department_id, year_of_study) '
+        'INSERT INTO students (student_name, email, roll_number, password_hash, phone, department_id, year_of_study) '
         'VALUES (%s, %s, %s, %s, %s, %s, %s)',
         (full_name, email, roll_number, _hash(password), phone, department_id, year_of_study),
     )

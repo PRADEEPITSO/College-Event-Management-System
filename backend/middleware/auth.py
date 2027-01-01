@@ -47,8 +47,8 @@ def _load_authenticated_user():
         )
     elif role == 'student':
         user = fetch_one(
-            'SELECT s.student_id AS id, s.full_name, s.email, s.roll_number, s.phone, '
-            's.department_id, d.name AS department_name, s.year_of_study, '
+            'SELECT s.student_id AS id, s.student_name AS full_name, s.email, s.roll_number, s.phone, '
+            's.department_id, d.department_name AS department_name, s.year_of_study, '
             's.created_at, "student" AS role '
             'FROM students s JOIN departments d ON d.department_id = s.department_id '
             'WHERE s.student_id = %s', (user_id,)
